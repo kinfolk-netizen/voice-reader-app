@@ -361,6 +361,8 @@
       idbLoad().then(function (blobs) { if (blobs.length) { addFiles(blobs, false); } });
     });
   }
+  // Book One loader (Job 5): a Drive chapter names its own key; prefer it over detectChapter for that load.
+  if (window.addEventListener) window.addEventListener('wr:chapter', function (e) { var k = e && e.detail && e.detail.key; if (k) applyChapter(k); });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
   window.__wrMusic = { detectChapter: detectChapter, bucketOf: bucketOf, state: st, onPos: onPos, applyChapter: applyChapter, trackIndex: trackIndex };
 })();

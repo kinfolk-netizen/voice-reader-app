@@ -183,6 +183,16 @@
 
         #use-text-btn { background: var(--accent); color: #fff; }
         #use-text-btn:hover { background: var(--accent-deep); opacity: 1; }
+        /* Book One loader (Job 5) */
+        #book-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+        .book-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); }
+        .book-info { flex: 1; min-width: 0; }
+        .book-title { font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .book-ver { font-size: 0.85em; color: var(--ink-3); }
+        .book-row .book-load { width: auto; margin: 0; padding: 6px 14px; flex: none; }
+        #book-lock-link { font-size: 0.85em; color: var(--ink-3); }
+        #book-msg { margin-top: 8px; }
+        .note-stale-head { font-size: 0.8em; color: var(--ink-3); margin: 10px 0 4px; text-transform: uppercase; letter-spacing: 0.05em; }
 
         /* ---------- Transport ---------- */
         .controls {
@@ -1099,6 +1109,20 @@
             </div>
         </div>
 
+        <div class="card collapsible" id="book-card">
+            <div class="card-title">Book One</div>
+            <form id="book-lock" class="hidden" autocomplete="on">
+                <label for="book-pass">Passcode</label>
+                <input type="password" id="book-pass" autocomplete="current-password" placeholder="Your Book One passcode">
+                <button type="submit" id="book-unlock-btn">Unlock</button>
+            </form>
+            <div id="book-unlocked" class="hidden">
+                <div id="book-list"></div>
+                <a href="#" id="book-lock-link">Lock</a>
+            </div>
+            <div id="book-msg" class="status-msg info hidden"></div>
+        </div>
+
         <div class="card collapsible" id="manuscript-card">
             <div class="card-title">Manuscript</div>
             <label for="book-title">Book title <span style="color:var(--ink-3);font-weight:400">(shown on your lock screen)</span></label>
@@ -1267,6 +1291,8 @@
             currentCharIndex: 0,
             notes: [],
             _posSaveAt: 0,
+            bookChapter: null,      // { key:'ch03', version, date, title } while a Drive chapter is loaded
+            _bookPosFallback: false,
             isVoiceReady: false,
 
             loadStaticVoices() {
@@ -1300,7 +1326,7 @@
             },
 
             setupEventListeners() {
-                document.getElementById('use-text-btn').addEventListener('click', () => this.loadText());
+                document.getElementById('use-text-btn').addEventListener('click', () => { this.bookChapter = null; this.loadText(); });
                 const bt = document.getElementById('book-title');
                 if (bt) {
                     try { bt.value = localStorage.getItem('wr-book-title') || ''; } catch (e) {}
@@ -1847,6 +1873,8 @@ async loadDynamicVoices(providerId) {
             },
 
             textKey() {
+                // Drive chapters keep place + notes per chapter (vr-b1-ch03-pos / -notes), across versions.
+                if (this.bookChapter) return 'vr-b1-' + this.bookChapter.key;
                 let h = 5381;
                 const s = this.currentText || '';
                 for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
@@ -1857,10 +1885,21 @@ async loadDynamicVoices(providerId) {
                 const now = Date.now();
                 if (now - this._posSaveAt < 2000) return;
                 this._posSaveAt = now;
-                try { localStorage.setItem(this.textKey() + '-pos', String(charIndex)); } catch (e) {}
+                const raw = (this.bookChapter && window.__wrBook)
+                    ? window.__wrBook.packPos(this.currentText, charIndex, this.bookChapter.version)
+                    : String(charIndex);
+                try { localStorage.setItem(this.textKey() + '-pos', raw); } catch (e) {}
             },
 
             loadSavedPosition() {
+                this._bookPosFallback = false;
+                if (this.bookChapter && window.__wrBook) {
+                    let raw = null;
+                    try { raw = localStorage.getItem(this.textKey() + '-pos'); } catch (e) {}
+                    const r = window.__wrBook.resolvePos(raw, this.currentText, this.bookChapter.version);
+                    this._bookPosFallback = !!(r && r.fallback);
+                    return r ? r.offset : 0;
+                }
                 try { return parseInt(localStorage.getItem(this.textKey() + '-pos') || '0', 10); } catch (e) { return 0; }
             },
 
@@ -1882,6 +1921,12 @@ async loadDynamicVoices(providerId) {
             loadNotes() {
                 try { this.notes = JSON.parse(localStorage.getItem(this.textKey() + '-notes') || '[]'); }
                 catch (e) { this.notes = []; }
+                if (this.bookChapter && window.__wrBook) {
+                    // notes from an earlier version re-anchor by their passage text
+                    const r = window.__wrBook.reanchorNotes(this.notes, this.currentText, this.bookChapter.version);
+                    this.notes = r.notes;
+                    if (r.changed) this.persistNotes();
+                }
                 this.renderNotes();
             },
 
@@ -1921,6 +1966,7 @@ async loadDynamicVoices(providerId) {
                     passage: this._notePassage.text,
                     note: noteText
                 };
+                if (this.bookChapter) note.ver = this.bookChapter.version;
                 const transcript = (this.memoTranscript || '').trim();
                 if (transcript) note.transcript = transcript;
                 if (hasMemo) {
@@ -1949,7 +1995,18 @@ async loadDynamicVoices(providerId) {
                 list.innerHTML = '';
                 const cnt = document.getElementById('notes-count');
                 if (cnt) cnt.textContent = this.notes.length ? String(this.notes.length) : '';
-                this.notes.slice().reverse().forEach((n) => {
+                const live = this.notes.filter(n => !n.stale);
+                const stale = this.notes.filter(n => n.stale);
+                const ordered = live.slice().reverse();
+                if (stale.length) ordered.push({ _staleHead: true }, ...stale);
+                ordered.forEach((n) => {
+                    if (n._staleHead) {
+                        const h = document.createElement('div');
+                        h.className = 'note-stale-head';
+                        h.textContent = 'From an earlier version';
+                        list.appendChild(h);
+                        return;
+                    }
                     const div = document.createElement('div');
                     div.className = 'note-item';
                     div.innerHTML = '<div class="np"></div><div class="nt"></div><div class="nd"></div>';
@@ -1964,7 +2021,7 @@ async loadDynamicVoices(providerId) {
                         playBtn.addEventListener('click', (e) => { e.stopPropagation(); this.playMemo(n.memoId, playBtn); });
                         div.appendChild(playBtn);
                     }
-                    div.addEventListener('click', () => this.jumpToOffset(n.offset));
+                    if (!n.stale) div.addEventListener('click', () => this.jumpToOffset(n.offset));
                     list.appendChild(div);
                 });
             },
@@ -2033,7 +2090,7 @@ async loadDynamicVoices(providerId) {
                 const btn = document.getElementById('resume-pos-btn');
                 if (saved > 50 && saved < this.currentText.length - 50) {
                     const pct = Math.round((saved / this.currentText.length) * 100);
-                    btn.textContent = 'Jump to saved spot \u00B7 ' + pct + '%';
+                    btn.textContent = (this._bookPosFallback ? 'Pick up near where you left off \u00B7 ' : 'Jump to saved spot \u00B7 ') + pct + '%';
                     btn.classList.remove('hidden');
                     btn.onclick = () => { this.jumpToOffset(saved); btn.classList.add('hidden'); };
                 } else {
@@ -4094,6 +4151,7 @@ async loadDynamicVoices(providerId) {
         app.init();
     </script>
     <script src="music-player.js"></script>
+    <script src="book-loader.js"></script>
     <script src="scene-themes.js"></script>
 </body>
 </html>

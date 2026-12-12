@@ -127,6 +127,31 @@ so music must play inside Witness Reader through a Web Audio GainNode to get a s
   run the 6 steps on the page, paste the results.
 **Step 2 (after the results):** build the Music panel into `index.html` with the winning engine + mode:
 file picker, music slider, Media Session (lock-screen), remember the file in IndexedDB. Same branch, one merge.
+## JOB 5 - Book One Drive loader  ·  branch `feature/book-one-drive-loader`  ·  STATUS: BUILT - IN REVIEW (Jonathan merges on his yes)
+From the 2026-12-12 plan (Jonathan HQ → 10_VOICE_READER → `2026-12-12_Witness_Reader_Book_One_Drive_Loader_Plan_v1.0.md`).
+A **Book One** card above Manuscript unlocks with a passcode and lists Ch00-Ch11 with the newest listening copy's
+version and date, fetched fresh from Drive every time the card opens. Load puts that text in the reader. No chapter
+text is in the repo or under `public/`.
+- **Share scope: option B** (Jonathan's choice). Only the twelve chapter folders are shared with the service account,
+  found through `sharedWithMe` by name (`Ch03 — Title`). **No `WR_BOOK_FOLDER_ID`.**
+- Server: `api/_lib/drive.js` (RS256 JWT with Node crypto, `drive.readonly`, token cached in memory, direct children
+  only so `_ARCHIVE` is never read, newest-pick: `YYYY-MM-DD_CHnn_Listening_vX.Y.txt`, text/plain, not `Copy of`,
+  the CHnn must match the folder, sorted by major, then minor, then date, then modifiedTime), `api/_lib/session.js` (HMAC token, 30 days),
+  `api/book-auth.js`, `api/book-chapters.js`, `api/book-chapter.js` (re-lists and picks server-side; any file id from the
+  browser is ignored). All `no-store`, JSON, no CORS header; the app calls `/.netlify/functions/book-*` directly (the
+  `/api/*` wildcard CORS rule in `netlify.toml` does not cover that path). Missing env → 503 "Book loader not set up".
+- Client: `public/book-loader.js` (card, token in `wr-book-session`, never the passcode; 401 → passcode again; Lock).
+  Place + notes keyed `vr-b1-chNN-pos` / `-notes` with a ~60-char snippet; a new version re-finds the snippet, else
+  the same proportion ("Pick up near where you left off"); notes re-anchor by passage, unplaced ones listed under
+  "From an earlier version"; "New version X.Y since you last listened." `wr:chapter` event → `music-player.js`
+  `applyChapter(key)`. Pasted text via Load Text works as before.
+- Skipped for v1: IndexedDB offline cache (optional in the plan), Blobs failure counter (stretch).
+- Tests: `devtest/test_book_loader.mjs` (new, 150 checks). `test_twins_polly.mjs` re-anchored to markers (its fixed
+  line ranges were already stale on Kin-GitHub).
+- **Jonathan:** set four Netlify env vars for **all contexts including Deploy Previews**: `GOOGLE_SA_EMAIL`,
+  `GOOGLE_SA_KEY`, `WR_BOOK_PASSCODE`, `WR_SESSION_SECRET`. Share the twelve chapter folders with the service account
+  as Viewer. Then on the Deploy Preview: unlock, load Ch01 (expect v4.0), check the music bucket, Lock.
+
 ## PARKED
 - `feature/sts-proxy` (Jonathan's local commit 74802fa, ElevenLabs speech-to-speech proxy, July 25):
   never pushed. Ask Jonathan before including it anywhere.
