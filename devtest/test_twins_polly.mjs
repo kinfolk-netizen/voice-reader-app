@@ -11,9 +11,12 @@ import fs from 'fs';
 const src = fs.readFileSync('public/index.html', 'utf-8').split(/\r?\n/);
 const slice = (a, b) => src.slice(a - 1, b).join('\n');   // 1-indexed inclusive
 
-// Same ranges as test_cast_seating_v234.mjs (keep both in sync if index moves).
-const liveBlock = slice(2295, 2406);          // state + probe + liveness + understudy
-const seatBlock = slice(2628, 2823);       // autoCastSpeakers + castSeatingReport
+// Same marker anchors as test_cast_seating_v234.mjs (the old fixed line ranges
+// went stale when index.html grew). Block lengths unchanged from v2.34.
+const liveEnd = src.findIndex(l => l.includes('// ---------- end Live Cast Seating ----------'));
+const liveBlock = slice(liveEnd - 111, liveEnd);          // state + probe + liveness + understudy
+const seatStart = src.findIndex(l => l.includes('async autoCastSpeakers(speakers) {')) + 1;
+const seatBlock = slice(seatStart, seatStart + 195);       // autoCastSpeakers + castSeatingReport
 
 // scoreMatch and failoverChunk extracted by signature, so they survive edits above.
 const methodBlock = (sig) => {

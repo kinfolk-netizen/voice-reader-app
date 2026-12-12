@@ -8,6 +8,9 @@ const path = require('path');
 const ttsProxy = require('../api/tts-proxy.js');
 const getVoices = require('../api/get-voices.js');
 const costEstimate = require('../api/cost-estimate.js');
+const bookAuth = require('../api/book-auth.js');
+const bookChapters = require('../api/book-chapters.js');
+const bookChapter = require('../api/book-chapter.js');
 
 const MOCK = process.env.MOCK_TTS === '1';
 const mockAudioB64 = MOCK ? fs.readFileSync(path.join(__dirname, 'mock.mp3')).toString('base64') : null;
@@ -63,12 +66,14 @@ const server = http.createServer(async (req, res) => {
           }));
           return;
         }
-        const handlers = { 'tts-proxy': ttsProxy, 'get-voices': getVoices, 'cost-estimate': costEstimate };
+        const handlers = { 'tts-proxy': ttsProxy, 'get-voices': getVoices, 'cost-estimate': costEstimate,
+          'book-auth': bookAuth, 'book-chapters': bookChapters, 'book-chapter': bookChapter };
         const handler = handlers[fn];
         if (!handler) { res.writeHead(404); res.end('no such function'); return; }
         const event = {
           httpMethod: req.method,
           queryStringParameters: Object.fromEntries(url.searchParams),
+          headers: req.headers,
           body: body || null
         };
         const result = await handler.handler(event, {});
