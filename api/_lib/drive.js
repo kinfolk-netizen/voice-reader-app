@@ -172,3 +172,96 @@ module.exports = {
   privateKey, makeJwt, accessToken, listChildren, chapterFolders, pickChapterFolders,
   pickNewest, downloadText, newestForFolder, _reset
 };
+
+/* ======================================================================
+ * Music loader (Job 6): the six mood folders "01_Wonder" .. "06_Reflective_Epilogue"
+ * shared with the service account as Viewer. Only their direct children are read,
+ * so _EXTRAS, _EXCLUDED, _ARCHIVE_FLAC and the zip packs (kept private) never show.
+ * No Drive ids go to the browser: tracks are named by file name, and the server
+ * looks the name up again on every download.
+ * ==================================================================== */
+const MOOD_RE = /^0([1-6])_[A-Za-z][A-Za-z_]*$/;                 // "04_Tension_Accord"
+const TRACK_RE = /^(0[1-6])-\d{2}_[^/\\]+\.(mp3|m4a|aac|wav|ogg)$/i; // "04-12_Coker_OriWotW_23_Title.mp3"
+const MUSIC_TTL_MS = 5 * 60 * 1000;
+const MUSIC_CHUNK = 3.5 * 1024 * 1024;   // raw bytes per download part (base64 stays under 6 MB)
+let moodCache = null;    // { at, folders }
+let trackCache = null;   // { at, tracks }
+
+/** Pure: keep the six mood folders, one per bucket (latest modifiedTime wins). */
+function pickMoodFolders(files) {
+  const by = {};
+  (files || []).forEach(f => {
+    if (!f || f.trashed || f.mimeType !== FOLDER_MIME) return;
+    const m = MOOD_RE.exec((f.name || '').trim());
+    if (!m) return;
+    const bucket = '0' + m[1];
+    const cur = by[bucket];
+    if (!cur || String(f.modifiedTime || '') > String(cur.modifiedTime || '')) {
+      by[bucket] = { bucket, name: f.name.trim(), id: f.id, modifiedTime: f.modifiedTime };
+    }
+  });
+  return Object.keys(by).sort().map(k => by[k]);
+}
+
+/** Pure: audio tracks in one mood folder. Skips XX- (held back), "Copy of",
+ *  folders, Google Docs, and any file whose prefix doesn't match its folder. */
+function pickTracks(files, bucket) {
+  const out = [];
+  (files || []).forEach(f => {
+    if (!f || f.trashed || f.mimeType === FOLDER_MIME) return;
+    const name = (f.name || '').trim();
+    if (/^XX-/i.test(name) || /^Copy of/i.test(name)) return;
+    if (/^application\/vnd\.google-apps\./.test(f.mimeType || '')) return;
+    const m = TRACK_RE.exec(name);
+    if (!m || (bucket && m[1] !== bucket)) return;
+    const size = Number(f.size) || 0;
+    if (!size) return;
+    out.push({ name, bucket: m[1], size, modifiedTime: f.modifiedTime || '', id: f.id, mimeType: f.mimeType || '' });
+  });
+  return out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+/** Change tag the browser can compare without seeing the Drive id. */
+function trackTag(t) {
+  return crypto.createHash('sha256').update(t.id + '|' + t.modifiedTime + '|' + t.size).digest('hex').slice(0, 16);
+}
+
+async function moodFolders(env = process.env) {
+  if (moodCache && Date.now() - moodCache.at < FOLDER_TTL_MS) return moodCache.folders;
+  const base = "mimeType = '" + FOLDER_MIME + "' and trashed = false";
+  let folders = pickMoodFolders(await listAll('sharedWithMe = true and ' + base, env));
+  if (!folders.length) folders = pickMoodFolders(await listAll(base, env));
+  moodCache = { at: Date.now(), folders };
+  return folders;
+}
+
+/** Every track across the six mood folders (cached 5 min; pass fresh=true to re-list). */
+async function musicTracks(env = process.env, fresh = false) {
+  if (!fresh && trackCache && Date.now() - trackCache.at < MUSIC_TTL_MS) return trackCache.tracks;
+  const folders = await moodFolders(env);
+  const lists = await Promise.all(folders.map(f => listChildren(f.id, env).then(c => pickTracks(c, f.bucket))));
+  const tracks = [].concat.apply([], lists).sort((a, b) => (a.name < b.name ? -1 : 1));
+  trackCache = { at: Date.now(), tracks };
+  return tracks;
+}
+
+/** Bytes [start, end] of one Drive file, as a Buffer. */
+async function downloadRange(fileId, start, end, env = process.env) {
+  if (!/^[A-Za-z0-9_-]+$/.test(fileId)) throw new DriveError('bad file id', 500);
+  const tok = await accessToken(env);
+  const r = await fetch(DRIVE + '/files/' + fileId + '?alt=media&supportsAllDrives=true', {
+    headers: { Authorization: 'Bearer ' + tok, Range: 'bytes=' + start + '-' + end }
+  });
+  if (r.status === 401) tokenCache = null;
+  if (r.status !== 206 && r.status !== 200) throw new DriveError('drive download failed (' + r.status + ')', 502);
+  let buf = Buffer.from(await r.arrayBuffer());
+  if (r.status === 200) buf = buf.subarray(start, end + 1);   // server ignored Range
+  return buf;
+}
+
+function _resetMusic() { moodCache = null; trackCache = null; }
+
+Object.assign(module.exports, {
+  MOOD_RE, TRACK_RE, MUSIC_CHUNK, pickMoodFolders, pickTracks, trackTag,
+  moodFolders, musicTracks, downloadRange, _resetMusic
+});
